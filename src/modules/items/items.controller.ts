@@ -105,6 +105,11 @@ export async function getPublicItemByIdController(req: Request, res: Response) {
       item,
     });
   } catch (error) {
+    console.error("getPublicItemById failed:", error);
+    const message = error instanceof Error ? error.message : "Internal server error";
+    if (message === "Item not found") {
+      return res.status(404).json({ message });
+    }
     return res.status(500).json({ message: "Internal server error" });
   }
 }

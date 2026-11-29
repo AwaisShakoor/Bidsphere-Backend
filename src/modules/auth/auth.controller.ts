@@ -1,4 +1,16 @@
-import { forgotPassword, getMe, loginUser, logoutUser, refreshToken, registerUser, resendVerificationOtp, resetPassword, verifyEmail, verifyPasswordResetOtp } from "./auth.service";
+import {
+  forgotPassword,
+  getMe,
+  loginUser,
+  logoutUser,
+  refreshToken,
+  registerUser,
+  resendVerificationOtp,
+  resetPassword,
+  verifyEmail,
+  verifyPasswordResetOtp,
+} from "./auth.service";
+import { AuthErrors, handleAuthError } from "./auth.errors";
 import { ForgotPasswordDto } from "./dto/forgot-password.dto";
 import { loginDto } from "./dto/login.dto";
 import { RegisterDto } from "./dto/register.dto";
@@ -7,32 +19,6 @@ import { ResetPasswordDto } from "./dto/reset-password.dto";
 import { ResendVerificationDto } from "./dto/resend-verification.dto";
 import { VerifyEmailDto } from "./dto/verify-email.dto";
 import { VerifyResetOtpDto } from "./dto/verify-reset-otp.dto";
-
-function handleAuthError(error: unknown, res: Response) {
-  const message = error instanceof Error ? error.message : "Internal server error";
-
-  if (message === "User already exists") {
-    return res.status(400).json({ message });
-  }
-  if (message === "Invalid email or password") {
-    return res.status(401).json({ message: "Invalid email or password" });
-  }
-  if (message === "EMAIL_NOT_VERIFIED") {
-    return res.status(403).json({
-      message: "Email not verified. Please verify OTP to continue.",
-      code: "EMAIL_NOT_VERIFIED",
-    });
-  }
-  if (message === "Unauthorized") {
-    return res.status(401).json({ message: "Unauthorized" });
-  }
-  if (message === "User not found") {
-    return res.status(404).json({ message });
-  }
-
-  console.error(error);
-  return res.status(500).json({ message: "Internal server error" });
-}
 
 function setAuthCookie(res: Response, token: string, refreshToken: string) {
   res.cookie("accessToken", token, {
@@ -43,20 +29,20 @@ function setAuthCookie(res: Response, token: string, refreshToken: string) {
   });
 
   res.cookie("refreshToken", refreshToken, {
-    httpOnly:true,
+    httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "lax",
     maxAge: 60 * 60 * 24 * 7 * 1000,
-  })
+  });
 }
 
-export async function refresh(req:Request, res:Response) {
+export async function refresh(req: Request, res: Response) {
   try {
-    const refreshTokenCookie  = req.cookies.refreshToken;
-    if(!refreshTokenCookie) {
-      return res.status(401).json({ message: "Unauthorized" });
+    const refreshTokenCookie = req.cookies.refreshToken;
+    if (!refreshTokenCookie) {
+      return res.status(401).json({ message: AuthErrors.UNAUTHORIZED });
     }
-    const result = await refreshToken(refreshTokenCookie );
+    const result = await refreshToken(refreshTokenCookie);
     setAuthCookie(res, result.token, result.refreshToken);
     return res.status(200).json({
       message: "Token refreshed successfully",

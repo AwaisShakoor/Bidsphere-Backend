@@ -1,6 +1,7 @@
 import { prisma } from "../../config/db";
 import stripe from "../../config/stripe";
 import { Prisma } from "../../../generated/prisma/client";
+import { sendPaymentReminderEmail } from "../../utils/mail";
 
 const PAYMENT_DEADLINE_HOURS = 48;
 const PAYMENT_REMINDER_HOURS_BEFORE_EXPIRY = 24;
@@ -268,6 +269,7 @@ export async function sendPaymentReminders() {
       auctionId: true,
       itemId: true,
       item: { select: { title: true } },
+      buyer: { select: { firstName: true, email: true } },
     },
   });
 
@@ -295,5 +297,15 @@ export async function sendPaymentReminders() {
         },
       });
     });
+    try {
+      await sendPaymentReminderEmail(
+        payment.buyer.email,
+        payment.buyer.firstName,
+        payment.item.title,
+        payment.itemId,
+      );
+    } catch (error) {
+      console.error("Payment reminder email failed:", error);
+    }
   }
 }
