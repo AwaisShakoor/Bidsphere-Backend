@@ -389,6 +389,10 @@ export async function markAsShipper(
   if (payment.sellerId !== sellerId) {
     throw new Error(PaymentErrors.FORBIDDEN);
   }
+  if (payment.status === "REFUNDED" || payment.deliveryStatus === "REFUNDED") {
+    throw new Error(PaymentErrors.REFUND_NOT_ALLOWED);
+  }
+
   if (
     payment.deliveryStatus === "SHIPPED" ||
     payment.deliveryStatus === "DELIVERED"
@@ -538,6 +542,7 @@ export async function adminFullRefund(itemId: string) {
     where: { itemId },
     data: {
       status: "REFUNDED",
+      deliveryStatus: "REFUNDED",
       refundAmount: amount,
       refundReason: payment.refundRequestReason,
       refundedAt: new Date(),
