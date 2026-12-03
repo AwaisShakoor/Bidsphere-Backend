@@ -145,7 +145,7 @@ export async function submitAuction(sellerId: string, auctionId: string) {
   }
 
   const status = await getConnectionStatus(sellerId);
-  if(!status.payoutEnabled) {
+  if (!status.payoutEnabled) {
     throw new Error(AuctionErrors.STRIPE_CONNECT_REQUIRED);
   }
 
@@ -164,7 +164,7 @@ export async function submitAuction(sellerId: string, auctionId: string) {
 
       await tx.item.updateMany({
         where: { id: { in: itemIds } },
-        data: { currentBid: null, winnerId: null },
+        data: { currentBid: null },
       });
     }
 

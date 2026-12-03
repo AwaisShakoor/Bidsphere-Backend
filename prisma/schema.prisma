@@ -91,6 +91,7 @@ enum DeliveryStatus {
   AWAITING_SHIPMENT @map("awaiting_shipment")
   SHIPPED           @map("shipped")
   DELIVERED         @map("delivered")
+  REFUNDED          @map("refunded")
 
   @@map("delivery_status")
 }

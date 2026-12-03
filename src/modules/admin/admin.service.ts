@@ -1,4 +1,8 @@
 import { prisma } from "../../config/db";
+import {
+  sendAuctionApprovedEmail,
+  sendAuctionRejectedEmail,
+} from "../../utils/mail";
 
 export async function getUsers() {
   return prisma.user.findMany({
@@ -143,6 +147,10 @@ export async function approveAuction(auctionId: string) {
       status: true,
       title: true,
       sellerId: true,
+      startTime: true,
+      seller: {
+        select: { firstName: true, email: true },
+      },
     },
   });
 
@@ -154,6 +162,22 @@ export async function approveAuction(auctionId: string) {
       message: `Your auction "${updated.title}" has been approved.`,
     },
   });
+
+  if (updated.seller) {
+    try {
+      await sendAuctionApprovedEmail(
+        updated.seller.email,
+        updated.seller.firstName,
+        updated.title,
+        updated.id,
+        updated.status as "LIVE" | "SCHEDULED",
+        updated.startTime,
+      );
+    } catch (error) {
+      console.error("Auction approved email failed:", error);
+    }
+  }
+
   return {
     id: updated.id,
     status: updated.status,
@@ -190,6 +214,9 @@ export async function rejectAuction(
       title: true,
       rejectionReason: true,
       sellerId: true,
+      seller: {
+        select: { firstName: true, email: true },
+      },
     },
   });
 
@@ -201,6 +228,21 @@ export async function rejectAuction(
       message: `Your auction "${updated.title}" has been rejected.`,
     },
   });
+
+  if (updated.seller) {
+    try {
+      await sendAuctionRejectedEmail(
+        updated.seller.email,
+        updated.seller.firstName,
+        updated.title,
+        updated.id,
+        updated.rejectionReason ?? rejectionReason,
+      );
+    } catch (error) {
+      console.error("Auction rejected email failed:", error);
+    }
+  }
+
   return {
     id: updated.id,
     status: updated.status,

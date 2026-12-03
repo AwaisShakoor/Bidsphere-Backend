@@ -2,6 +2,10 @@ import { prisma } from "../../config/db";
 import stripe from "../../config/stripe";
 import { PaymentErrors } from "./payment.errors";
 import { Prisma } from "../../../generated/prisma/client";
+import {
+  sendPaymentReceivedBuyerEmail,
+  sendPaymentReceivedSellerEmail,
+} from "../../utils/mail";
 
 const PAYMENT_DEADLINE_HOURS = 48;
 
@@ -213,8 +217,12 @@ export async function handleCheckoutCompleted(session: {
       status: true,
       sellerPayout: true,
       stripeTransferId: true,
+      amount: true,
       item: { select: { title: true } },
-      seller: { select: { stripeAccountId: true } },
+      seller: {
+        select: { stripeAccountId: true, email: true, firstName: true },
+      },
+      buyer: { select: { email: true, firstName: true } },
     },
   });
 
@@ -261,6 +269,31 @@ export async function handleCheckoutCompleted(session: {
     });
   } catch (err) {
     console.error("Seller notification failed:", err);
+  }
+
+  try {
+    await sendPaymentReceivedBuyerEmail(
+      payment.buyer.email,
+      payment.buyer.firstName,
+      payment.item.title,
+      payment.itemId,
+      Number(payment.amount),
+    );
+  } catch (err) {
+    console.error("Buyer email failed:", err);
+  }
+
+  try {
+    await sendPaymentReceivedSellerEmail(
+      payment.seller.email,
+      payment.seller.firstName,
+      payment.item.title,
+      payment.itemId,
+      Number(payment.amount),
+      Number(payment.sellerPayout),
+    );
+  } catch (err) {
+    console.error("Seller email failed:", err);
   }
 }
 
@@ -356,6 +389,10 @@ export async function markAsShipper(
   if (payment.sellerId !== sellerId) {
     throw new Error(PaymentErrors.FORBIDDEN);
   }
+  if (payment.status === "REFUNDED" || payment.deliveryStatus === "REFUNDED") {
+    throw new Error(PaymentErrors.REFUND_NOT_ALLOWED);
+  }
+
   if (
     payment.deliveryStatus === "SHIPPED" ||
     payment.deliveryStatus === "DELIVERED"
@@ -505,6 +542,7 @@ export async function adminFullRefund(itemId: string) {
     where: { itemId },
     data: {
       status: "REFUNDED",
+      deliveryStatus: "REFUNDED",
       refundAmount: amount,
       refundReason: payment.refundRequestReason,
       refundedAt: new Date(),

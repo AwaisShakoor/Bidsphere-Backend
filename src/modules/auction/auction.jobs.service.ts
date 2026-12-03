@@ -1,4 +1,5 @@
 import { prisma } from "../../config/db";
+import { sendAuctionWonEmail, sendNoSaleEmail } from "../../utils/mail";
 
 export async function activateScheduledAuctions() {
   await prisma.auction.updateMany({
@@ -32,8 +33,10 @@ export async function closeEndedAuctions() {
           title: true,
           sellerId: true,
           reservePrice: true,
+          payment: { select: { id: true, status: true } },
           bids: {
             where: { status: "ACTIVE", hiddenFromItem: false },
+            orderBy: { amount: "desc" },
             select: { id: true, bidderId: true, amount: true },
           },
         },
@@ -42,123 +45,226 @@ export async function closeEndedAuctions() {
   });
 
   for (const auction of auctions) {
-    await prisma.$transaction(async (tx) => {
-      let soldAny = false;
+    const wonEmails: Array<{
+      userId: string;
+      itemTitle: string;
+      itemId: string;
+    }> = [];
+    const noSaleEmail: Array<{
+      userId: string;
+      itemTitle: string;
+      auctionId: string;
+    }> = [];
 
-      for (const item of auction.items) {
-        const highBid = item.bids[0];
-        const amount = highBid ? Number(highBid.amount) : null;
-        const reserve =
-          item.reservePrice === null ? null : Number(item.reservePrice);
-        const meetsReserve =
-          amount !== null && (reserve === null || amount >= reserve);
+    try {
+      await prisma.$transaction(async (tx) => {
+        let soldAny = false;
 
-        if (highBid && meetsReserve) {
-          soldAny = true;
-          await tx.item.update({
-            where: { id: item.id },
-            data: { winnerId: highBid.bidderId },
-          });
-          await tx.bid.update({
-            where: { id: highBid.id },
-            data: { status: "WON" },
-          });
-          await tx.bid.updateMany({
-            where: { itemId: item.id, id: { not: highBid.id } },
-            data: { status: "LOST" },
-          });
+        for (const item of auction.items) {
+          const highBid = item.bids[0];
+          const amount = highBid ? Number(highBid.amount) : null;
+          const reserve =
+            item.reservePrice === null ? null : Number(item.reservePrice);
+          const meetsReserve =
+            amount !== null && (reserve === null || amount >= reserve);
 
-          const feePercent = Number(process.env.PLATFORM_FEE_PERCENT) || 5;
-          const platformFee = Number(
-            (((amount as number) * feePercent) / 100).toFixed(2),
-          );
-          const sellerPayout = Number(
-            ((amount as number) - platformFee).toFixed(2),
-          );
+          if (highBid && meetsReserve) {
+            soldAny = true;
+            await tx.item.update({
+              where: { id: item.id },
+              data: { winnerId: highBid.bidderId },
+            });
+            await tx.bid.update({
+              where: { id: highBid.id },
+              data: { status: "WON" },
+            });
+            await tx.bid.updateMany({
+              where: { itemId: item.id, id: { not: highBid.id } },
+              data: { status: "LOST" },
+            });
 
-          await tx.payment.create({
-            data: {
-              auctionId: auction.id,
-              itemId: item.id,
-              buyerId: highBid.bidderId,
-              sellerId: item.sellerId,
-              amount: amount as number,
-              platformFee,
-              sellerPayout,
-              stripePaymentIntentId: `pending_${item.id}`,
-              status: "PENDING",
-              paymentDeadline: new Date(Date.now() + 48 * 60 * 60 * 1000),
-            },
-          });
+            const feePercent = Number(process.env.PLATFORM_FEE_PERCENT) || 5;
+            const platformFee = Number(
+              (((amount as number) * feePercent) / 100).toFixed(2),
+            );
+            const sellerPayout = Number(
+              ((amount as number) - platformFee).toFixed(2),
+            );
+            const paymentDeadline = new Date(
+              Date.now() + 48 * 60 * 60 * 1000,
+            );
 
-          await tx.notification.create({
-            data: {
-              userId: highBid.bidderId,
-              type: "AUCTION_WON",
-              title: "You won!",
-              message: `You won "${item.title}". Please pay within 48 hours.`,
-              auctionId: auction.id,
-              itemId: item.id,
-              isRead: false,
-            },
-          });
+            // itemId is unique on Payment — never create a second row.
+            if (!item.payment) {
+              await tx.payment.create({
+                data: {
+                  auctionId: auction.id,
+                  itemId: item.id,
+                  buyerId: highBid.bidderId,
+                  sellerId: item.sellerId,
+                  amount: amount as number,
+                  platformFee,
+                  sellerPayout,
+                  stripePaymentIntentId: `pending_${item.id}`,
+                  status: "PENDING",
+                  paymentDeadline,
+                },
+              });
+            } else if (
+              item.payment.status === "FAILED" ||
+              item.payment.status === "PENDING"
+            ) {
+              await tx.payment.update({
+                where: { id: item.payment.id },
+                data: {
+                  auctionId: auction.id,
+                  buyerId: highBid.bidderId,
+                  sellerId: item.sellerId,
+                  amount: amount as number,
+                  platformFee,
+                  sellerPayout,
+                  stripePaymentIntentId: `pending_${item.id}`,
+                  status: "PENDING",
+                  paymentDeadline,
+                  paidAt: null,
+                  runnerUpNotified: false,
+                  deliveryStatus: null,
+                  shippedAt: null,
+                  deliveredAt: null,
+                  trackingNote: null,
+                  stripeTransferId: null,
+                  refundAmount: null,
+                  refundReason: null,
+                  refundedAt: null,
+                  refundRequestedAt: null,
+                  refundRequestReason: null,
+                },
+              });
+            }
 
-          const loserIds = [
-            ...new Set(
-              item.bids
-                .filter((b) => b.bidderId !== highBid.bidderId)
-                .map((b) => b.bidderId),
-            ),
-          ];
-          if (loserIds.length > 0) {
-            await tx.notification.createMany({
-              data: loserIds.map((userId) => ({
-                userId,
-                type: "AUCTION_LOST" as const,
-                title: "Auction ended",
-                message: `You didn't win "${item.title}".`,
+            await tx.notification.create({
+              data: {
+                userId: highBid.bidderId,
+                type: "AUCTION_WON",
+                title: "You won!",
+                message: `You won "${item.title}". Please pay within 48 hours.`,
                 auctionId: auction.id,
                 itemId: item.id,
                 isRead: false,
-              })),
+              },
+            });
+
+            wonEmails.push({
+              userId: highBid.bidderId,
+              itemTitle: item.title,
+              itemId: item.id,
+            });
+
+            const loserIds = [
+              ...new Set(
+                item.bids
+                  .filter((b) => b.bidderId !== highBid.bidderId)
+                  .map((b) => b.bidderId),
+              ),
+            ];
+            if (loserIds.length > 0) {
+              await tx.notification.createMany({
+                data: loserIds.map((userId) => ({
+                  userId,
+                  type: "AUCTION_LOST" as const,
+                  title: "Auction ended",
+                  message: `You didn't win "${item.title}".`,
+                  auctionId: auction.id,
+                  itemId: item.id,
+                  isRead: false,
+                })),
+              });
+            }
+            await tx.notification.create({
+              data: {
+                userId: item.sellerId,
+                type: "AUCTION_SOLD",
+                title: "Item sold",
+                message: `"${item.title}" sold. Waiting for buyer payment.`,
+                auctionId: auction.id,
+                itemId: item.id,
+                isRead: false,
+              },
+            });
+          } else {
+            await tx.bid.updateMany({
+              where: { itemId: item.id },
+              data: { status: "LOST" },
+            });
+
+            await tx.notification.create({
+              data: {
+                userId: item.sellerId,
+                type: "NO_SALE",
+                title: "No sale",
+                message: `"${item.title}" ended with no valid sale.`,
+                auctionId: auction.id,
+                itemId: item.id,
+                isRead: false,
+              },
+            });
+
+            noSaleEmail.push({
+              userId: item.sellerId,
+              itemTitle: item.title,
+              auctionId: auction.id,
             });
           }
-          await tx.notification.create({
-            data: {
-              userId: item.sellerId,
-              type: "AUCTION_SOLD",
-              title: "Item sold",
-              message: `"${item.title}" sold. Waiting for buyer payment.`,
-              auctionId: auction.id,
-              itemId: item.id,
-              isRead: false,
-            },
-          });
-        } else {
-          await tx.bid.updateMany({
-            where: { itemId: item.id },
-            data: { status: "LOST" },
-          });
+        }
 
-          await tx.notification.create({
-            data: {
-              userId: item.sellerId,
-              type: "NO_SALE",
-              title: "No sale",
-              message: `"${item.title}" ended with no valid sale.`,
-              auctionId: auction.id,
-              itemId: item.id,
-              isRead: false,
-            },
-          });
+        await tx.auction.update({
+          where: { id: auction.id },
+          data: { status: soldAny ? "ENDED" : "NO_SALE" },
+        });
+      });
+    } catch (error) {
+      console.error(`closeEndedAuctions failed for ${auction.id}:`, error);
+      continue;
+    }
+
+    //won emails sent here
+    for (const mail of wonEmails) {
+      const user = await prisma.user.findUnique({
+        where: { id: mail.userId },
+        select: { firstName: true, email: true },
+      });
+      if (user) {
+        try {
+          await sendAuctionWonEmail(
+            user.email,
+            user.firstName,
+            mail.itemTitle,
+            mail.itemId,
+          );
+        } catch (error) {
+          console.error("Auction won email failed:", error);
         }
       }
-
-      await tx.auction.update({
-        where: { id: auction.id },
-        data: { status: soldAny ? "ENDED" : "NO_SALE" },
+    }
+    //no sale emails sent here
+    for (const mail of noSaleEmail) {
+      const user = await prisma.user.findUnique({
+        where: { id: mail.userId },
+        select: { firstName: true, email: true },
       });
-    });
+      if (user) {
+        try {
+          await sendNoSaleEmail(
+            user.email,
+            user.firstName,
+            mail.itemTitle,
+            mail.auctionId,
+          );
+        } catch (error) {
+          console.error("No sale email failed:", error);
+        }
+      }
+    }
   }
 }
 

@@ -8,11 +8,13 @@ import { ForgotPasswordDto } from "./dto/forgot-password.dto";
 import {
   sendEmailVerificationOtp,
   sendPasswordResetOtp,
+  sendWelcomeEmail,
 } from "../../utils/mail";
 import { VerifyEmailDto } from "./dto/verify-email.dto";
 import { VerifyResetOtpDto } from "./dto/verify-reset-otp.dto";
 import { randomBytes } from "crypto";
 import { redis } from "../../config/redis";
+import { AuthErrors } from "./auth.errors";
 
 const PASSWORD_RESET_TOKEN_TTL_SECONDS = 10 * 60;
 
@@ -38,7 +40,7 @@ export async function registerUser(registerDto: RegisterDto) {
 
   const role = registerDto.role ?? "BUYER";
   if (role !== "BUYER" && role !== "SELLER") {
-    throw new Error("Invalid role");
+    throw new Error(AuthErrors.INVALID_ROLE);
   }
 
   const existingUser = await prisma.user.findUnique({
@@ -46,7 +48,7 @@ export async function registerUser(registerDto: RegisterDto) {
   });
 
   if (existingUser?.isActive) {
-    throw new Error("User already exists");
+    throw new Error(AuthErrors.USER_ALREADY_EXISTS);
   }
 
   const hashedPassword = await bcrypt.hash(registerDto.password, 10);
@@ -140,7 +142,7 @@ export async function createAuthSession(user: {
 }) {
   const secret = process.env.JWT_SECRET;
   if (!secret) {
-    throw new Error("JWT_SECRET is not set");
+    throw new Error(AuthErrors.JWT_SECRET_NOT_SET);
   }
 
   const token = jwt.sign(
@@ -178,13 +180,13 @@ export async function createAuthSession(user: {
 export async function refreshToken(refreshToken: string) {
   const userId = await redis.getDel(`refreshToken:${refreshToken}`);
   if (!userId) {
-    throw new Error("Unauthorized");
+    throw new Error(AuthErrors.UNAUTHORIZED);
   }
   const user = await prisma.user.findUnique({
     where: { id: userId },
   });
   if (!user || !user.isActive) {
-    throw new Error("Unauthorized");
+    throw new Error(AuthErrors.UNAUTHORIZED);
   }
   return await createAuthSession(user);
 }
@@ -248,6 +250,16 @@ export async function verifyEmail(verifyEmailDto: VerifyEmailDto) {
     },
   });
 
+  try {
+    await sendWelcomeEmail(
+      email,
+      activatedUser.firstName,
+      activatedUser.role as "BUYER" | "SELLER",
+    );
+  } catch (error) {
+    console.error("Error sending welcome email:", error);
+  }
+
   const session = await createAuthSession(activatedUser);
 
   return {
@@ -265,7 +277,7 @@ export async function loginUser(loginDto: loginDto) {
     where: { email },
   });
   if (!user) {
-    throw new Error("Invalid email or password");
+    throw new Error(AuthErrors.INVALID_EMAIL_OR_PASSWORD);
   }
 
   const isPasswordValid = await bcrypt.compare(
@@ -273,11 +285,11 @@ export async function loginUser(loginDto: loginDto) {
     user.passwordHash,
   );
   if (!isPasswordValid) {
-    throw new Error("Invalid email or password");
+    throw new Error(AuthErrors.INVALID_EMAIL_OR_PASSWORD);
   }
 
   if (!user.isActive) {
-    throw new Error("EMAIL_NOT_VERIFIED");
+    throw new Error(AuthErrors.EMAIL_NOT_VERIFIED);
   }
 
   return await createAuthSession(user);
@@ -297,7 +309,7 @@ export async function getMe(userId: string) {
     },
   });
   if (!user) {
-    throw new Error("User not found");
+    throw new Error(AuthErrors.USER_NOT_FOUND);
   }
   return user;
 }
