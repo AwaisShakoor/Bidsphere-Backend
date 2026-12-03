@@ -16,6 +16,8 @@ import paymentWebhookRouter from "./src/modules/payment/payment.webhook.router";
 import paymentRouter from "./src/modules/payment/payment.router";
 import notificationRouter from "./src/modules/notification/notification.router";
 import { startJobs } from "./src/jobs";
+import { createServer } from "http";
+import { initRealtimeServer } from "./src/modules/realtime/realtime.server";
 
 const app = express();
 const port = Number(process.env.PORT ?? 3000);
@@ -71,7 +73,11 @@ app.use((req, res) => {
 
 connectRedis().then(() => console.log("Redis connected"));
 
-app.listen(port, () => {
+const httpServer = createServer(app);
+
+initRealtimeServer(httpServer);
+
+httpServer.listen(port, () => {
   console.log(`Bidsphere API listening on port ${port}`);
   startJobs();
 });

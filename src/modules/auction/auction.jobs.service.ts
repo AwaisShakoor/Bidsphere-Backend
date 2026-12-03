@@ -1,14 +1,32 @@
 import { prisma } from "../../config/db";
 import { sendAuctionWonEmail, sendNoSaleEmail } from "../../utils/mail";
+import { getIO } from "../realtime/realtime.server";
 
 export async function activateScheduledAuctions() {
-  await prisma.auction.updateMany({
+  const now = new Date();
+  const toActivate = await prisma.auction.findMany({
     where: {
       status: "SCHEDULED",
-      startTime: { lte: new Date() },
+      startTime: { lte: now },
+    },
+    select: { id: true },
+  });
+
+  if (toActivate.length === 0) return;
+
+  await prisma.auction.updateMany({
+    where: {
+      id: { in: toActivate.map((auction) => auction.id) },
     },
     data: { status: "LIVE" },
   });
+
+  for (const auction of toActivate) {
+    getIO().to(`auction:${auction.id}`).emit("auction:status", {
+      auctionId: auction.id,
+      status: "LIVE",
+    });
+  }
 }
 
 export async function closeEndedAuctions() {
@@ -45,6 +63,8 @@ export async function closeEndedAuctions() {
   });
 
   for (const auction of auctions) {
+    let finalStatus: "ENDED" | "NO_SALE" | null = null;
+
     const wonEmails: Array<{
       userId: string;
       itemTitle: string;
@@ -90,9 +110,7 @@ export async function closeEndedAuctions() {
             const sellerPayout = Number(
               ((amount as number) - platformFee).toFixed(2),
             );
-            const paymentDeadline = new Date(
-              Date.now() + 48 * 60 * 60 * 1000,
-            );
+            const paymentDeadline = new Date(Date.now() + 48 * 60 * 60 * 1000);
 
             // itemId is unique on Payment — never create a second row.
             if (!item.payment) {
@@ -216,15 +234,22 @@ export async function closeEndedAuctions() {
             });
           }
         }
-
+        finalStatus = soldAny ? "ENDED" : "NO_SALE";
         await tx.auction.update({
           where: { id: auction.id },
-          data: { status: soldAny ? "ENDED" : "NO_SALE" },
+          data: { status: finalStatus },
         });
       });
     } catch (error) {
       console.error(`closeEndedAuctions failed for ${auction.id}:`, error);
       continue;
+    }
+
+    if (finalStatus) {
+      getIO().to(`auction:${auction.id}`).emit("auction:status", {
+        auctionId: auction.id,
+        status: finalStatus,
+      });
     }
 
     //won emails sent here
