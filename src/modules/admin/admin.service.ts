@@ -177,7 +177,6 @@ export async function approveAuction(auctionId: string) {
       console.error("Auction approved email failed:", error);
     }
   }
-
   return {
     id: updated.id,
     status: updated.status,
