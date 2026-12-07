@@ -2,6 +2,7 @@ import { prisma } from "../../config/db";
 import stripe from "../../config/stripe";
 import { Prisma } from "../../../generated/prisma/client";
 import { sendPaymentReminderEmail } from "../../utils/mail";
+import { emitNotificationNew } from "../realtime/realtime.server";
 
 const PAYMENT_DEADLINE_HOURS = 48;
 const PAYMENT_REMINDER_HOURS_BEFORE_EXPIRY = 24;
@@ -50,7 +51,7 @@ export async function retryPendingTransfers() {
         data: { stripeTransferId: transfer.id },
       });
 
-      await prisma.notification.create({
+      const sellerNotification = await prisma.notification.create({
         data: {
           userId: payment.sellerId,
           type: "AUCTION_SOLD",
@@ -60,6 +61,7 @@ export async function retryPendingTransfers() {
           itemId: payment.itemId,
         },
       });
+      emitNotificationNew(sellerNotification.userId, sellerNotification);
     } catch (err) {
       console.error(
         "retryPendingTransfers failed for payment",
@@ -117,109 +119,145 @@ export async function expireOverduePayments() {
   });
 
   for (const payment of overdue) {
-    await prisma.$transaction(async (tx) => {
-      const title = payment.item.title;
+    const pendingNotifications: Array<{
+      id: string;
+      userId: string;
+      type: string;
+      title: string;
+      message: string;
+      isRead: boolean;
+      auctionId: string | null;
+      itemId: string | null;
+      createdAt: Date;
+    }> = [];
 
-      // Always: current buyer + seller — deadline missed
-      await tx.notification.create({
-        data: {
-          userId: payment.buyerId,
-          type: "PAYMENT_EXPIRED",
-          title: "Payment deadline passed",
-          message: `Your payment for "${title}" has expired.`,
-          auctionId: payment.auctionId,
-          itemId: payment.itemId,
-          isRead: false,
-        },
-      });
-      await tx.notification.create({
-        data: {
-          userId: payment.sellerId,
-          type: "PAYMENT_EXPIRED",
-          title: "Buyer did not pay",
-          message: `The buyer did not pay for "${title}" within the deadline.`,
-          auctionId: payment.auctionId,
-          itemId: payment.itemId,
-          isRead: false,
-        },
-      });
+    try {
+      await prisma.$transaction(async (tx) => {
+        const title = payment.item.title;
 
-      // First miss → offer runner-up once
-      if (!payment.runnerUpNotified) {
-        const reserve =
-          payment.item.reservePrice === null
-            ? null
-            : Number(payment.item.reservePrice);
-
-        const runnerUp = payment.item.bids.find((b) => {
-          if (b.bidderId === payment.buyerId) return false;
-          if (b.status !== "LOST") return false;
-          const amount = Number(b.amount);
-          return reserve === null || amount >= reserve;
+        // Always: current buyer + seller — deadline missed
+        const buyerExpired = await tx.notification.create({
+          data: {
+            userId: payment.buyerId,
+            type: "PAYMENT_EXPIRED",
+            title: "Payment deadline passed",
+            message: `Your payment for "${title}" has expired.`,
+            auctionId: payment.auctionId,
+            itemId: payment.itemId,
+            isRead: false,
+          },
         });
+        pendingNotifications.push(buyerExpired);
 
-        if (runnerUp) {
-          const amount = Number(runnerUp.amount);
-          const feePercent = getPlatformFeePercent();
-          const platformFee = Number(((amount * feePercent) / 100).toFixed(2));
-          const sellerPayout = Number((amount - platformFee).toFixed(2));
+        const sellerExpired = await tx.notification.create({
+          data: {
+            userId: payment.sellerId,
+            type: "PAYMENT_EXPIRED",
+            title: "Buyer did not pay",
+            message: `The buyer did not pay for "${title}" within the deadline.`,
+            auctionId: payment.auctionId,
+            itemId: payment.itemId,
+            isRead: false,
+          },
+        });
+        pendingNotifications.push(sellerExpired);
 
+        // First miss → offer runner-up once
+        if (!payment.runnerUpNotified) {
+          const reserve =
+            payment.item.reservePrice === null
+              ? null
+              : Number(payment.item.reservePrice);
+
+          const runnerUp = payment.item.bids.find((b) => {
+            if (b.bidderId === payment.buyerId) return false;
+            if (b.status !== "LOST") return false;
+            const amount = Number(b.amount);
+            return reserve === null || amount >= reserve;
+          });
+
+          if (runnerUp) {
+            const amount = Number(runnerUp.amount);
+            const feePercent = getPlatformFeePercent();
+            const platformFee = Number(
+              ((amount * feePercent) / 100).toFixed(2),
+            );
+            const sellerPayout = Number((amount - platformFee).toFixed(2));
+
+            await tx.bid.updateMany({
+              where: { itemId: payment.itemId, status: "WON" },
+              data: { status: "LOST" },
+            });
+            await tx.bid.update({
+              where: { id: runnerUp.id },
+              data: { status: "WON" },
+            });
+            await tx.item.update({
+              where: { id: payment.itemId },
+              data: { winnerId: runnerUp.bidderId },
+            });
+            await tx.payment.update({
+              where: { id: payment.id },
+              data: {
+                status: "PENDING",
+                buyerId: runnerUp.bidderId,
+                amount,
+                platformFee,
+                sellerPayout,
+                paymentDeadline: new Date(
+                  Date.now() + PAYMENT_DEADLINE_HOURS * 60 * 60 * 1000,
+                ),
+                stripePaymentIntentId: `pending_runner_${payment.itemId}`,
+                runnerUpNotified: true,
+              },
+            });
+
+            const runnerUpNotification = await tx.notification.create({
+              data: {
+                userId: runnerUp.bidderId,
+                type: "AUCTION_WON",
+                title: "Second chance offer",
+                message: `You can now buy "${title}". Please pay within 48 hours.`,
+                auctionId: payment.auctionId,
+                itemId: payment.itemId,
+                isRead: false,
+              },
+            });
+            pendingNotifications.push(runnerUpNotification);
+
+            const secondChanceSeller = await tx.notification.create({
+              data: {
+                userId: payment.sellerId,
+                type: "AUCTION_SOLD",
+                title: "Second chance offer sent",
+                message: `A second chance offer was sent for "${title}".`,
+                auctionId: payment.auctionId,
+                itemId: payment.itemId,
+                isRead: false,
+              },
+            });
+            pendingNotifications.push(secondChanceSeller);
+            return;
+          }
+
+          // No runner-up
           await tx.bid.updateMany({
             where: { itemId: payment.itemId, status: "WON" },
             data: { status: "LOST" },
           });
-          await tx.bid.update({
-            where: { id: runnerUp.id },
-            data: { status: "WON" },
-          });
           await tx.item.update({
             where: { id: payment.itemId },
-            data: { winnerId: runnerUp.bidderId },
+            data: { winnerId: null },
           });
           await tx.payment.update({
             where: { id: payment.id },
-            data: {
-              status: "PENDING",
-              buyerId: runnerUp.bidderId,
-              amount,
-              platformFee,
-              sellerPayout,
-              paymentDeadline: new Date(
-                Date.now() + PAYMENT_DEADLINE_HOURS * 60 * 60 * 1000,
-              ),
-              stripePaymentIntentId: `pending_runner_${payment.itemId}`,
-              runnerUpNotified: true,
-            },
+            data: { status: "FAILED", runnerUpNotified: true },
           });
-
-          // Runner-up notification
-          await tx.notification.create({
-            data: {
-              userId: runnerUp.bidderId,
-              type: "AUCTION_WON",
-              title: "Second chance offer",
-              message: `You can now buy "${title}". Please pay within 48 hours.`,
-              auctionId: payment.auctionId,
-              itemId: payment.itemId,
-              isRead: false,
-            },
-          });
-          // Seller notification
-          await tx.notification.create({
-            data: {
-              userId: payment.sellerId,
-              type: "AUCTION_SOLD",
-              title: "Second chance offer sent",
-              message: `A second chance offer was sent for "${title}".`,
-              auctionId: payment.auctionId,
-              itemId: payment.itemId,
-              isRead: false,
-            },
-          });
+          await markAuctionNoSale(tx, payment.auctionId);
           return;
         }
 
-        // No runner-up
+        // Runner-up also missed
         await tx.bid.updateMany({
           where: { itemId: payment.itemId, status: "WON" },
           data: { status: "LOST" },
@@ -230,27 +268,21 @@ export async function expireOverduePayments() {
         });
         await tx.payment.update({
           where: { id: payment.id },
-          data: { status: "FAILED", runnerUpNotified: true },
+          data: { status: "FAILED" },
         });
         await markAuctionNoSale(tx, payment.auctionId);
-        return;
-      }
+      });
+    } catch (error) {
+      console.error(
+        `expireOverduePayments failed for payment ${payment.id}:`,
+        error,
+      );
+      continue;
+    }
 
-      // Runner-up also missed
-      await tx.bid.updateMany({
-        where: { itemId: payment.itemId, status: "WON" },
-        data: { status: "LOST" },
-      });
-      await tx.item.update({
-        where: { id: payment.itemId },
-        data: { winnerId: null },
-      });
-      await tx.payment.update({
-        where: { id: payment.id },
-        data: { status: "FAILED" },
-      });
-      await markAuctionNoSale(tx, payment.auctionId);
-    });
+    for (const notification of pendingNotifications) {
+      emitNotificationNew(notification.userId, notification);
+    }
   }
 }
 

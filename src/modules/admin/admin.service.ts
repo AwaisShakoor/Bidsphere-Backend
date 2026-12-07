@@ -3,6 +3,7 @@ import {
   sendAuctionApprovedEmail,
   sendAuctionRejectedEmail,
 } from "../../utils/mail";
+import { emitNotificationNew } from "../realtime/realtime.server";
 
 export async function getUsers() {
   return prisma.user.findMany({
@@ -154,7 +155,7 @@ export async function approveAuction(auctionId: string) {
     },
   });
 
-  await prisma.notification.create({
+  const notification = await prisma.notification.create({
     data: {
       userId: updated.sellerId,
       type: "AUCTION_APPROVED",
@@ -162,6 +163,7 @@ export async function approveAuction(auctionId: string) {
       message: `Your auction "${updated.title}" has been approved.`,
     },
   });
+  emitNotificationNew(notification.userId, notification);
 
   if (updated.seller) {
     try {
@@ -219,7 +221,7 @@ export async function rejectAuction(
     },
   });
 
-  await prisma.notification.create({
+  const notification = await prisma.notification.create({
     data: {
       userId: updated.sellerId,
       type: "AUCTION_REJECTED",
@@ -227,6 +229,7 @@ export async function rejectAuction(
       message: `Your auction "${updated.title}" has been rejected.`,
     },
   });
+  emitNotificationNew(notification.userId, notification);
 
   if (updated.seller) {
     try {
