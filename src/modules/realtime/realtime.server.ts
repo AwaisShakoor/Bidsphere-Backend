@@ -47,6 +47,10 @@ export function initRealtimeServer(httpServer: HttpServer) {
   io.on("connection", (socket) => {
     console.log(`User connected: ${socket.id}`);
 
+    // Listing pages need status for auctions they haven't joined yet
+    // (e.g. SCHEDULED → LIVE). Per-auction rooms alone only cover already-visible LIVE items.
+    socket.join("auctions:public");
+
     const userId = socket.data.user?.userId as string | undefined;
     if (userId) {
       const room = `user:${userId}`;

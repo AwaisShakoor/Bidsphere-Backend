@@ -2,6 +2,16 @@ import { prisma } from "../../config/db";
 import { sendAuctionWonEmail, sendNoSaleEmail } from "../../utils/mail";
 import { emitNotificationNew, getIO } from "../realtime/realtime.server";
 
+function emitAuctionStatus(
+  auctionId: string,
+  status: "LIVE" | "ENDED" | "NO_SALE",
+) {
+  const payload = { auctionId, status };
+  const io = getIO();
+  io.to(`auction:${auctionId}`).emit("auction:status", payload);
+  io.to("auctions:public").emit("auction:status", payload);
+}
+
 export async function activateScheduledAuctions() {
   const now = new Date();
   const toActivate = await prisma.auction.findMany({
@@ -22,10 +32,7 @@ export async function activateScheduledAuctions() {
   });
 
   for (const auction of toActivate) {
-    getIO().to(`auction:${auction.id}`).emit("auction:status", {
-      auctionId: auction.id,
-      status: "LIVE",
-    });
+    emitAuctionStatus(auction.id, "LIVE");
   }
 }
 
@@ -280,10 +287,7 @@ export async function closeEndedAuctions() {
     }
 
     if (finalStatus) {
-      getIO().to(`auction:${auction.id}`).emit("auction:status", {
-        auctionId: auction.id,
-        status: finalStatus,
-      });
+      emitAuctionStatus(auction.id, finalStatus);
     }
 
     for (const notification of pendingNotifications) {
