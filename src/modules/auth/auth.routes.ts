@@ -8,6 +8,7 @@ import {
   register,
   resendVerificationHandler,
   resetPasswordHandler,
+  switchUserRoleHandler,
   verifyEmailHandler,
   verifyResetOtpHandler,
 } from "./auth.controller";
@@ -25,5 +26,6 @@ authRouter.post("/forgot-password", forgotPasswordHandler);
 authRouter.post("/verify-reset-otp", verifyResetOtpHandler);
 authRouter.post("/reset-password", resetPasswordHandler);
 authRouter.post("/refresh", refresh);
+authRouter.patch("/me/role", authMiddleware, switchUserRoleHandler);
 
 export default authRouter;

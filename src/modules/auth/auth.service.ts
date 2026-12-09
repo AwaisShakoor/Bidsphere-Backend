@@ -457,3 +457,33 @@ export async function resetPassword(resetPasswordDto: ResetPasswordDto) {
     user: session.user,
   };
 }
+
+export async function switchUserRole(userId: string, role: "BUYER" | "SELLER") {
+  if (role !== "BUYER" && role !== "SELLER") {
+    throw new Error(AuthErrors.INVALID_ROLE);
+  }
+
+  const user = await prisma.user.findUnique({ where: { id: userId } });
+  if (!user || !user.isActive) {
+    throw new Error(AuthErrors.USER_NOT_FOUND);
+  }
+  if (user.role === "ADMIN") {
+    throw new Error(AuthErrors.CANNOT_SWITCH_ADMIN);
+  }
+
+  const updatedUser =
+    user.role === role
+      ? user
+      : await prisma.user.update({
+          where: { id: user.id },
+          data: { role },
+        });
+
+  const oldTokens = await redis.sMembers(`user-refresh:${userId}`);
+  for (const token of oldTokens) {
+    await redis.del(`refreshToken:${token}`);
+  }
+  await redis.del(`user-refresh:${userId}`);
+
+  return await createAuthSession(updatedUser);
+}

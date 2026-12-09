@@ -238,4 +238,41 @@ export const authPaths = {
       },
     },
   },
+ "/api/me/role": {
+  patch: {
+    tags: ["Auth"],
+    summary: "Switch current user role between BUYER and SELLER",
+    description:
+      "Updates user.role and reissues accessToken + refreshToken cookies with the new role in the JWT. Admin cannot switch.",
+    requestBody: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: {
+            type: "object",
+            required: ["role"],
+            properties: {
+              role: {
+                type: "string",
+                enum: ["BUYER", "SELLER"],
+                example: "SELLER",
+              },
+            },
+          },
+        },
+      },
+    },
+    responses: {
+      200: {
+        description:
+          "Role switched successfully. New accessToken and refreshToken cookies set. Returns updated user.",
+      },
+      400: { description: "Invalid role" },
+      401: { description: "Unauthorized" },
+      403: { description: "Admin cannot switch role" },
+      404: { description: "User not found" },
+      500: { description: "Internal server error" },
+    },
+  },
+},
 };
