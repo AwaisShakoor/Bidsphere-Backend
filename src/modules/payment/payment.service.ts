@@ -219,11 +219,14 @@ export async function getMyPayments(buyerId: string) {
 }
 
 export async function handleCheckoutCompleted(session: {
+  id?: string;
+  amount_total?: number | null;
   metadata?: Record<string, string> | null;
   payment_intent?: string | { id: string } | null;
 }) {
   const itemId = session.metadata?.itemId;
-  if (!itemId) return;
+  const buyerId = session.metadata?.buyerId;
+  if (!itemId || !buyerId || !session.id || session.amount_total == null) return;
 
   const paymentIntentId =
     typeof session.payment_intent === "string"
@@ -231,7 +234,13 @@ export async function handleCheckoutCompleted(session: {
       : session.payment_intent?.id;
 
   await prisma.payment.updateMany({
-    where: { itemId, status: "PENDING" },
+    where: {
+      itemId,
+      status: "PENDING",
+      buyerId,
+      stripePaymentIntentId: session.id,
+      amount: session.amount_total / 100,
+    },
     data: {
       status: "COMPLETED",
       deliveryStatus: "AWAITING_SHIPMENT",
@@ -399,8 +408,11 @@ export async function confirmCheckout(
   }
 
   await handleCheckoutCompleted({
+    id: session.id,
+    amount_total: session.amount_total,
     metadata: (session.metadata as Record<string, string> | null) ?? {
       itemId,
+      buyerId,
     },
     payment_intent: session.payment_intent,
   });
