@@ -71,7 +71,6 @@ export async function closeEndedAuctions() {
 
   for (const auction of auctions) {
     let finalStatus: "ENDED" | "NO_SALE" | null = null;
-
     const pendingNotifications: Array<{
       id: string;
       userId: string;
@@ -290,6 +289,9 @@ export async function closeEndedAuctions() {
       emitAuctionStatus(auction.id, finalStatus);
     }
 
+    for (const notification of pendingNotifications) {
+      emitNotificationNew(notification.userId, notification);
+    }
     for (const notification of pendingNotifications) {
       emitNotificationNew(notification.userId, notification);
     }

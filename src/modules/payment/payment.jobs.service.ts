@@ -40,14 +40,17 @@ export async function retryPendingTransfers() {
     if (!accountId) continue;
 
     try {
-      const transfer = await stripe.transfers.create({
+      const transfer = await stripe.transfers.create(
+        {
         amount: toCents(Number(payment.sellerPayout)),
         currency: "usd",
         destination: accountId,
-      });
+      },
+      { idempotencyKey: `transfer-${payment.id}` }
+    );
 
-      await prisma.payment.update({
-        where: { id: payment.id },
+      await prisma.payment.updateMany({
+        where: { id: payment.id, stripeTransferId: null },
         data: { stripeTransferId: transfer.id },
       });
 
