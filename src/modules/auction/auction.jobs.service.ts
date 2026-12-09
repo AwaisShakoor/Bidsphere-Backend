@@ -1,14 +1,39 @@
 import { prisma } from "../../config/db";
 import { sendAuctionWonEmail, sendNoSaleEmail } from "../../utils/mail";
+import { emitNotificationNew, getIO } from "../realtime/realtime.server";
+
+function emitAuctionStatus(
+  auctionId: string,
+  status: "LIVE" | "ENDED" | "NO_SALE",
+) {
+  const payload = { auctionId, status };
+  const io = getIO();
+  io.to(`auction:${auctionId}`).emit("auction:status", payload);
+  io.to("auctions:public").emit("auction:status", payload);
+}
 
 export async function activateScheduledAuctions() {
-  await prisma.auction.updateMany({
+  const now = new Date();
+  const toActivate = await prisma.auction.findMany({
     where: {
       status: "SCHEDULED",
-      startTime: { lte: new Date() },
+      startTime: { lte: now },
+    },
+    select: { id: true },
+  });
+
+  if (toActivate.length === 0) return;
+
+  await prisma.auction.updateMany({
+    where: {
+      id: { in: toActivate.map((auction) => auction.id) },
     },
     data: { status: "LIVE" },
   });
+
+  for (const auction of toActivate) {
+    emitAuctionStatus(auction.id, "LIVE");
+  }
 }
 
 export async function closeEndedAuctions() {
@@ -45,6 +70,20 @@ export async function closeEndedAuctions() {
   });
 
   for (const auction of auctions) {
+    let finalStatus: "ENDED" | "NO_SALE" | null = null;
+
+    const pendingNotifications: Array<{
+      id: string;
+      userId: string;
+      type: string;
+      title: string;
+      message: string;
+      isRead: boolean;
+      auctionId: string | null;
+      itemId: string | null;
+      createdAt: Date;
+    }> = [];
+
     const wonEmails: Array<{
       userId: string;
       itemTitle: string;
@@ -90,9 +129,7 @@ export async function closeEndedAuctions() {
             const sellerPayout = Number(
               ((amount as number) - platformFee).toFixed(2),
             );
-            const paymentDeadline = new Date(
-              Date.now() + 48 * 60 * 60 * 1000,
-            );
+            const paymentDeadline = new Date(Date.now() + 48 * 60 * 60 * 1000);
 
             // itemId is unique on Payment — never create a second row.
             if (!item.payment) {
@@ -142,7 +179,7 @@ export async function closeEndedAuctions() {
               });
             }
 
-            await tx.notification.create({
+            const wonNotification = await tx.notification.create({
               data: {
                 userId: highBid.bidderId,
                 type: "AUCTION_WON",
@@ -153,6 +190,7 @@ export async function closeEndedAuctions() {
                 isRead: false,
               },
             });
+            pendingNotifications.push(wonNotification);
 
             wonEmails.push({
               userId: highBid.bidderId,
@@ -167,20 +205,21 @@ export async function closeEndedAuctions() {
                   .map((b) => b.bidderId),
               ),
             ];
-            if (loserIds.length > 0) {
-              await tx.notification.createMany({
-                data: loserIds.map((userId) => ({
-                  userId,
-                  type: "AUCTION_LOST" as const,
+            for (const loserId of loserIds) {
+              const lostNotification = await tx.notification.create({
+                data: {
+                  userId: loserId,
+                  type: "AUCTION_LOST",
                   title: "Auction ended",
                   message: `You didn't win "${item.title}".`,
                   auctionId: auction.id,
                   itemId: item.id,
                   isRead: false,
-                })),
+                },
               });
+              pendingNotifications.push(lostNotification);
             }
-            await tx.notification.create({
+            const soldNotification = await tx.notification.create({
               data: {
                 userId: item.sellerId,
                 type: "AUCTION_SOLD",
@@ -191,13 +230,33 @@ export async function closeEndedAuctions() {
                 isRead: false,
               },
             });
+            pendingNotifications.push(soldNotification);
           } else {
             await tx.bid.updateMany({
               where: { itemId: item.id },
               data: { status: "LOST" },
             });
 
-            await tx.notification.create({
+            // No sale / reserve not met — every bidder is a loser (incl. high bidder)
+            const noSaleLoserIds = [
+              ...new Set(item.bids.map((b) => b.bidderId)),
+            ];
+            for (const loserId of noSaleLoserIds) {
+              const lostNotification = await tx.notification.create({
+                data: {
+                  userId: loserId,
+                  type: "AUCTION_LOST",
+                  title: "Auction ended",
+                  message: `You didn't win "${item.title}".`,
+                  auctionId: auction.id,
+                  itemId: item.id,
+                  isRead: false,
+                },
+              });
+              pendingNotifications.push(lostNotification);
+            }
+
+            const noSaleNotification = await tx.notification.create({
               data: {
                 userId: item.sellerId,
                 type: "NO_SALE",
@@ -208,7 +267,7 @@ export async function closeEndedAuctions() {
                 isRead: false,
               },
             });
-
+            pendingNotifications.push(noSaleNotification);
             noSaleEmail.push({
               userId: item.sellerId,
               itemTitle: item.title,
@@ -216,15 +275,23 @@ export async function closeEndedAuctions() {
             });
           }
         }
-
+        finalStatus = soldAny ? "ENDED" : "NO_SALE";
         await tx.auction.update({
           where: { id: auction.id },
-          data: { status: soldAny ? "ENDED" : "NO_SALE" },
+          data: { status: finalStatus },
         });
       });
     } catch (error) {
       console.error(`closeEndedAuctions failed for ${auction.id}:`, error);
       continue;
+    }
+
+    if (finalStatus) {
+      emitAuctionStatus(auction.id, finalStatus);
+    }
+
+    for (const notification of pendingNotifications) {
+      emitNotificationNew(notification.userId, notification);
     }
 
     //won emails sent here
@@ -312,7 +379,7 @@ export async function notifyAuctionsEndingSoon() {
         select: { id: true },
       });
       if (alreadySent) continue;
-      await prisma.notification.create({
+      const endingSoonNotification = await prisma.notification.create({
         data: {
           userId,
           type: "AUCTION_ENDING_SOON",
@@ -322,6 +389,10 @@ export async function notifyAuctionsEndingSoon() {
           isRead: false,
         },
       });
+      emitNotificationNew(
+        endingSoonNotification.userId,
+        endingSoonNotification,
+      );
     }
   }
 }

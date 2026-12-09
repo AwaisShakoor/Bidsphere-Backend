@@ -6,6 +6,7 @@ import {
   sendPaymentReceivedBuyerEmail,
   sendPaymentReceivedSellerEmail,
 } from "../../utils/mail";
+import { emitNotificationNew } from "../realtime/realtime.server";
 
 const PAYMENT_DEADLINE_HOURS = 48;
 
@@ -242,7 +243,7 @@ export async function handleCheckoutCompleted(session: {
   const title = payment.item.title;
 
   try {
-    await prisma.notification.create({
+    const buyerNotification = await prisma.notification.create({
       data: {
         userId: payment.buyerId,
         type: "AUCTION_WON",
@@ -252,12 +253,13 @@ export async function handleCheckoutCompleted(session: {
         itemId: payment.itemId,
       },
     });
+    emitNotificationNew(buyerNotification.userId, buyerNotification);
   } catch (err) {
     console.error("Buyer notification failed:", err);
   }
 
   try {
-    await prisma.notification.create({
+    const sellerNotification = await prisma.notification.create({
       data: {
         userId: payment.sellerId,
         type: "AUCTION_SOLD",
@@ -267,6 +269,7 @@ export async function handleCheckoutCompleted(session: {
         itemId: payment.itemId,
       },
     });
+    emitNotificationNew(sellerNotification.userId, sellerNotification);
   } catch (err) {
     console.error("Seller notification failed:", err);
   }
@@ -414,7 +417,7 @@ export async function markAsShipper(
   });
 
   try {
-    await prisma.notification.create({
+    const shippedNotification = await prisma.notification.create({
       data: {
         userId: payment.buyerId,
         type: "ITEM_SHIPPED",
@@ -426,6 +429,7 @@ export async function markAsShipper(
         itemId: payment.itemId,
       },
     });
+    emitNotificationNew(shippedNotification.userId, shippedNotification);
   } catch (err) {
     console.error("Buyer notification failed:", err);
   }
@@ -463,7 +467,7 @@ export async function markAsDelivered(buyerId: string, itemId: string) {
   });
 
   try {
-    await prisma.notification.create({
+    const deliveredNotification = await prisma.notification.create({
       data: {
         userId: payment.sellerId,
         type: "ITEM_DELIVERED",
@@ -473,6 +477,7 @@ export async function markAsDelivered(buyerId: string, itemId: string) {
         itemId: payment.itemId,
       },
     });
+    emitNotificationNew(deliveredNotification.userId, deliveredNotification);
   } catch (err) {
     console.error("Seller notification failed:", err);
   }
@@ -553,26 +558,28 @@ export async function adminFullRefund(itemId: string) {
 
   const title = payment.item.title;
   try {
-    await prisma.notification.createMany({
-      data: [
-        {
-          userId: payment.buyerId,
-          type: "PAYMENT_REFUNDED",
-          title: "Payment refunded",
-          message: `Your payment for "${title}" was refunded.`,
-          auctionId: payment.auctionId,
-          itemId: payment.itemId,
-        },
-        {
-          userId: payment.sellerId,
-          type: "PAYMENT_REFUNDED",
-          title: "Order refunded",
-          message: `Payment for "${title}" was refunded by admin.`,
-          auctionId: payment.auctionId,
-          itemId: payment.itemId,
-        },
-      ],
+    const buyerNotification = await prisma.notification.create({
+      data: {
+        userId: payment.buyerId,
+        type: "PAYMENT_REFUNDED",
+        title: "Payment refunded",
+        message: `Your payment for "${title}" was refunded.`,
+        auctionId: payment.auctionId,
+        itemId: payment.itemId,
+      },
     });
+    emitNotificationNew(buyerNotification.userId, buyerNotification);
+    const sellerNotification = await prisma.notification.create({
+      data: {
+        userId: payment.sellerId,
+        type: "PAYMENT_REFUNDED",
+        title: "Order refunded",
+        message: `Payment for "${title}" was refunded by admin.`,
+        auctionId: payment.auctionId,
+        itemId: payment.itemId,
+      },
+    });
+    emitNotificationNew(sellerNotification.userId, sellerNotification);
   } catch (err) {
     console.error("Refund notification failed:", err);
   }
