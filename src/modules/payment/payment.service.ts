@@ -54,6 +54,37 @@ async function createCheckoutSession(params: {
   });
 }
 
+async function expireCheckoutSession(sessionId: string) {
+  try {
+    await stripe.checkout.sessions.expire(sessionId);
+  } catch {}
+}
+
+async function reuseOrReplaceCheckoutSession(
+  payment: { itemId: string; stripePaymentIntentId: string },
+  sessionParams: Parameters<typeof createCheckoutSession>[0],
+) {
+  const oldId = payment.stripePaymentIntentId;
+
+  if (oldId.startsWith("cs_")) {
+    try {
+      const current = await stripe.checkout.sessions.retrieve(oldId);
+      if (current.status === "open" && current.url) {
+        return { payment, url: current.url };
+      }
+    } catch {}
+
+    await expireCheckoutSession(oldId);
+  }
+
+  const session = await createCheckoutSession(sessionParams);
+  const updated = await prisma.payment.update({
+    where: { itemId: payment.itemId },
+    data: { stripePaymentIntentId: session.id },
+  });
+  return { payment: updated, url: session.url };
+}
+
 export async function createCheckout(itemId: string, buyerId: string) {
   const item = await prisma.item.findUnique({
     where: { id: itemId },
@@ -100,7 +131,7 @@ export async function createCheckout(itemId: string, buyerId: string) {
   }
 
   const amount = Number(winningBid.amount);
-  const session = await createCheckoutSession({
+  const sessionParams = {
     itemId,
     title: item.title,
     amount,
@@ -108,14 +139,10 @@ export async function createCheckout(itemId: string, buyerId: string) {
     buyerId,
     sellerId: item.sellerId,
     customerEmail: item.winner!.email,
-  });
+  };
 
   if (existing?.status === "PENDING") {
-    const payment = await prisma.payment.update({
-      where: { itemId },
-      data: { stripePaymentIntentId: session.id },
-    });
-    return { payment, url: session.url };
+    return reuseOrReplaceCheckoutSession(existing, sessionParams);
   }
 
   const feePercent = getPlatformFeePercent();
@@ -124,6 +151,8 @@ export async function createCheckout(itemId: string, buyerId: string) {
   const paymentDeadline = new Date(
     Date.now() + PAYMENT_DEADLINE_HOURS * 60 * 60 * 1000,
   );
+
+  const session = await createCheckoutSession(sessionParams);
 
   try {
     const payment = await prisma.payment.create({
@@ -146,11 +175,14 @@ export async function createCheckout(itemId: string, buyerId: string) {
       error instanceof Prisma.PrismaClientKnownRequestError &&
       error.code === "P2002"
     ) {
-      const payment = await prisma.payment.update({
+      await expireCheckoutSession(session.id);
+
+      const currentPayment = await prisma.payment.findUnique({
         where: { itemId },
-        data: { stripePaymentIntentId: session.id },
       });
-      return { payment, url: session.url };
+      if (!currentPayment) throw error;
+
+      return reuseOrReplaceCheckoutSession(currentPayment, sessionParams);
     }
     throw error;
   }
@@ -187,11 +219,14 @@ export async function getMyPayments(buyerId: string) {
 }
 
 export async function handleCheckoutCompleted(session: {
+  id?: string;
+  amount_total?: number | null;
   metadata?: Record<string, string> | null;
   payment_intent?: string | { id: string } | null;
 }) {
   const itemId = session.metadata?.itemId;
-  if (!itemId) return;
+  const buyerId = session.metadata?.buyerId;
+  if (!itemId || !buyerId || !session.id || session.amount_total == null) return;
 
   const paymentIntentId =
     typeof session.payment_intent === "string"
@@ -199,7 +234,13 @@ export async function handleCheckoutCompleted(session: {
       : session.payment_intent?.id;
 
   await prisma.payment.updateMany({
-    where: { itemId, status: "PENDING" },
+    where: {
+      itemId,
+      status: "PENDING",
+      buyerId,
+      stripePaymentIntentId: session.id,
+      amount: session.amount_total / 100,
+    },
     data: {
       status: "COMPLETED",
       deliveryStatus: "AWAITING_SHIPMENT",
@@ -367,8 +408,11 @@ export async function confirmCheckout(
   }
 
   await handleCheckoutCompleted({
+    id: session.id,
+    amount_total: session.amount_total,
     metadata: (session.metadata as Record<string, string> | null) ?? {
       itemId,
+      buyerId,
     },
     payment_intent: session.payment_intent,
   });
@@ -483,16 +527,20 @@ export async function markAsDelivered(buyerId: string, itemId: string) {
   }
 
   if (!payment.stripeTransferId && payment.seller.stripeAccountId) {
-    const transfer = await stripe.transfers.create({
-      amount: toCents(Number(payment.sellerPayout)),
-      currency: "usd",
-      destination: payment.seller.stripeAccountId,
-    });
+    const transfer = await stripe.transfers.create(
+      {
+        amount: toCents(Number(payment.sellerPayout)),
+        currency: "usd",
+        destination: payment.seller.stripeAccountId,
+      },
+      { idempotencyKey: `transfer-${payment.id}` },
+    );
 
-    return prisma.payment.update({
-      where: { itemId },
+    await prisma.payment.updateMany({
+      where: { id: payment.id, stripeTransferId: null },
       data: { stripeTransferId: transfer.id },
     });
+    return prisma.payment.findUnique({ where: { itemId } });
   }
   if (!payment.seller.stripeAccountId) {
     throw new Error(PaymentErrors.STRIPE_NOT_CONNECTED);
