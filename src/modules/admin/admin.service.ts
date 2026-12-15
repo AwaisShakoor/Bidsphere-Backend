@@ -167,7 +167,7 @@ export async function approveAuction(auctionId: string) {
 
   if (updated.seller) {
     try {
-      await sendAuctionApprovedEmail(
+      void sendAuctionApprovedEmail(
         updated.seller.email,
         updated.seller.firstName,
         updated.title,

@@ -226,7 +226,8 @@ export async function handleCheckoutCompleted(session: {
 }) {
   const itemId = session.metadata?.itemId;
   const buyerId = session.metadata?.buyerId;
-  if (!itemId || !buyerId || !session.id || session.amount_total == null) return;
+  if (!itemId || !buyerId || !session.id || session.amount_total == null)
+    return;
 
   const paymentIntentId =
     typeof session.payment_intent === "string"
@@ -603,6 +604,26 @@ export async function adminFullRefund(itemId: string) {
       refundRequestReason: null,
     },
   });
+
+  await prisma.item.update({
+    where: { id: payment.itemId },
+    data: { winnerId: null },
+  });
+
+  const pendingLeft = await prisma.payment.count({
+    where: { auctionId: payment.auctionId, status: "PENDING" },
+  });
+
+  const completedLeft = await prisma.payment.count({
+    where: { auctionId: payment.auctionId, status: "COMPLETED" },
+  });
+
+  if(pendingLeft === 0 && completedLeft === 0) {
+    await prisma.auction.update({
+      where: { id: payment.auctionId },
+      data: { status: "NO_SALE" },
+    });
+  }
 
   const title = payment.item.title;
   try {
