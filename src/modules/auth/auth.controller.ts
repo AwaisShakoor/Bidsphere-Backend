@@ -7,6 +7,7 @@ import {
   registerUser,
   resendVerificationOtp,
   resetPassword,
+  switchUserRole,
   verifyEmail,
   verifyPasswordResetOtp,
 } from "./auth.service";
@@ -176,6 +177,25 @@ export async function resetPasswordHandler(req: Request, res: Response) {
     setAuthCookie(res, result.token, result.refreshToken);
     return res.status(200).json({
       message: result.message,
+      user: result.user,
+    });
+  } catch (error) {
+    return handleAuthError(error, res);
+  }
+}
+
+export async function switchUserRoleHandler(req: Request, res: Response) {
+  try {
+    const role = req.body?.role as "BUYER" | "SELLER";
+    if (role !== "BUYER" && role !== "SELLER") {
+      return res.status(400).json({ message: AuthErrors.INVALID_ROLE });
+    }
+
+    const result = await switchUserRole(req.user!.userId, role);
+    setAuthCookie(res, result.token, result.refreshToken);
+
+    return res.status(200).json({
+      message: "User role switched successfully",
       user: result.user,
     });
   } catch (error) {

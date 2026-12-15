@@ -8,6 +8,7 @@ export const AuthErrors = {
   USER_NOT_FOUND: "User not found",
   INVALID_ROLE: "Invalid role",
   JWT_SECRET_NOT_SET: "JWT_SECRET is not set",
+  CANNOT_SWITCH_ADMIN: "Cannot switch admin role",
 } as const;
 
 export function handleAuthError(error: unknown, res: Response) {
@@ -31,6 +32,10 @@ export function handleAuthError(error: unknown, res: Response) {
       message: "Email not verified. Please verify OTP to continue.",
       code: "EMAIL_NOT_VERIFIED",
     });
+  }
+
+  if (message === AuthErrors.CANNOT_SWITCH_ADMIN) {
+    return res.status(403).json({ message: AuthErrors.CANNOT_SWITCH_ADMIN });
   }
 
   if (message === AuthErrors.UNAUTHORIZED) {
