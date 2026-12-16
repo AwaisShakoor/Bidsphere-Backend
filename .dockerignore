@@ -1,0 +1,17 @@
+.git
+.agents
+.claude
+.windsurf
+~
+node_modules
+dist
+logs
+load-tests
+docs
+postman
+.env
+.env.*
+docker-compose.yml
+README.md
+**/*.md
+!prisma/**/*.md
