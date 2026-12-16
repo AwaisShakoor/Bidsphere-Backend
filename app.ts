@@ -18,13 +18,14 @@ import notificationRouter from "./src/modules/notification/notification.router";
 import { startJobs } from "./src/jobs";
 import { createServer } from "http";
 import { initRealtimeServer } from "./src/modules/realtime/realtime.server";
+import { corsOrigins } from "./src/config/cors";
 
 const app = express();
 const port = Number(process.env.PORT ?? 3000);
 
 app.use(
   cors({
-    origin: process.env.FRONTEND_URL || true,
+    origin: corsOrigins,
     credentials: true,
   }),
 );

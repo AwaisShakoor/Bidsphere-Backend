@@ -1,6 +1,7 @@
 import { Server as HttpServer } from "http";
 import { Server } from "socket.io";
 import jwt from "jsonwebtoken";
+import { corsOrigins } from "../../config/cors";
 
 let io: Server | null = null;
 
@@ -16,7 +17,7 @@ function getAccessTokenFromSocket(cookieHeader?: string) {
 export function initRealtimeServer(httpServer: HttpServer) {
   io = new Server(httpServer, {
     cors: {
-      origin: process.env.FRONTEND_URL || "http://localhost:3000",
+      origin: corsOrigins,
       credentials: true,
     },
   });
