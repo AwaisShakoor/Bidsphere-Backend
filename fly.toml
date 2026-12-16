@@ -1,12 +1,12 @@
-# fly.toml app configuration file generated for bidsphere-backend
+# fly.toml app configuration file generated for bidsphere-backend on 2026-12-16T13:08:52Z
 #
-# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
+#
 
 app = 'bidsphere-backend'
 primary_region = 'sin'
 
 [build]
-
 [http_service]
   internal_port = 3000
   force_https = true
