@@ -8,8 +8,9 @@ function emitAuctionStatus(
 ) {
   const payload = { auctionId, status };
   const io = getIO();
-  io.to(`auction:${auctionId}`).emit("auction:status", payload);
-  io.to("auctions:public").emit("auction:status", payload);
+  io.to(`auction:${auctionId}`)
+    .to("auctions:public")
+    .emit("auction:status", payload);
 }
 
 export async function activateScheduledAuctions() {
@@ -289,9 +290,6 @@ export async function closeEndedAuctions() {
       emitAuctionStatus(auction.id, finalStatus);
     }
 
-    for (const notification of pendingNotifications) {
-      emitNotificationNew(notification.userId, notification);
-    }
     for (const notification of pendingNotifications) {
       emitNotificationNew(notification.userId, notification);
     }
