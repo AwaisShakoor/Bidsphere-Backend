@@ -204,7 +204,6 @@ model Auction {
   endTime               DateTime      @map("end_time") @db.Timestamptz()
   status                AuctionStatus @default(DRAFT) @map("status")
   rejectionReason       String?       @map("rejection_reason")
-  viewCount             Int           @default(0) @map("view_count")
   createdAt             DateTime      @default(now()) @map("created_at") @db.Timestamptz()
   updatedAt             DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz()
 
@@ -226,8 +225,6 @@ model Bid {
   amount         Decimal   @db.Decimal(12, 2)
   status         BidStatus @default(ACTIVE) @map("status")
   hiddenFromItem Boolean   @default(false) @map("hidden_from_item")
-  outbidNotified Boolean   @default(false) @map("outbid_notified")
-  ipAddress      String?   @map("ip_address") @db.VarChar(45)
   placedAt       DateTime  @default(now()) @map("placed_at") @db.Timestamptz()
 
   // Relations

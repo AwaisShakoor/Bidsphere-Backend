@@ -1,4 +1,5 @@
 import { prisma } from "../../config/db";
+import { redis } from "../../config/redis";
 import { getConnectionStatus } from "../payment/payment.connect.service";
 import { AuctionErrors } from "./auction.errors";
 import { CreateAuctionDto } from "./create-auction.dto";
@@ -19,6 +20,19 @@ function assertFutureAuctionTimes(startTime: Date, endTime: Date) {
   }
   if (endTime <= now) {
     throw new Error(AuctionErrors.END_MUST_BE_FUTURE);
+  }
+}
+
+async function clearItemViewKeys(itemIds: string[]) {
+  for (const itemId of itemIds) {
+    for await (const keys of redis.scanIterator({
+      MATCH: `view:item:${itemId}:*`,
+      COUNT: 100,
+    })) {
+      for (const key of keys) {
+        await redis.del(key);
+      }
+    }
   }
 }
 
@@ -164,8 +178,10 @@ export async function submitAuction(sellerId: string, auctionId: string) {
 
       await tx.item.updateMany({
         where: { id: { in: itemIds } },
-        data: { currentBid: null },
+        data: { currentBid: null, viewCount: 0 },
       });
+
+      await clearItemViewKeys(itemIds);
     }
 
     return tx.auction.update({

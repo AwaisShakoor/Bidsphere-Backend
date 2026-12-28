@@ -60,11 +60,12 @@ export function initRealtimeServer(httpServer: HttpServer) {
     }
 
     // Join a room
-    socket.on("join", (data: { itemId?: string; auctionId?: string }) => {
+    socket.on("join", async (data: { itemId?: string; auctionId?: string }) => {
       if (data?.itemId) {
         const room = `item:${data.itemId}`;
-        socket.join(room);
+        await socket.join(room);
         console.log(`${socket.id} joined room ${room}`);
+        await emitItemWatching(data.itemId);
       }
       if (data?.auctionId) {
         const room = `auction:${data.auctionId}`;
@@ -74,21 +75,36 @@ export function initRealtimeServer(httpServer: HttpServer) {
     });
 
     // Leave a room
-    socket.on("leave", (data: { itemId?: string; auctionId?: string }) => {
-      if (data?.itemId) {
-        const room = `item:${data.itemId}`;
-        socket.leave(room);
-        console.log(`${socket.id} left room ${room}`);
-      }
-      if (data?.auctionId) {
-        const room = `auction:${data.auctionId}`;
-        socket.leave(room);
-        console.log(`${socket.id} left room ${room}`);
-      }
+    socket.on(
+      "leave",
+      async (data: { itemId?: string; auctionId?: string }) => {
+        if (data?.itemId) {
+          const room = `item:${data.itemId}`;
+          await socket.leave(room);
+          console.log(`${socket.id} left room ${room}`);
+          await emitItemWatching(data.itemId);
+        }
+        if (data?.auctionId) {
+          const room = `auction:${data.auctionId}`;
+          socket.leave(room);
+          console.log(`${socket.id} left room ${room}`);
+        }
+      },
+    );
+
+    socket.on("disconnecting", () => {
+      socket.data.watchingItemIds = [...socket.rooms]
+        .filter((room) => room.startsWith("item:"))
+        .map((room) => room.slice("item:".length));
     });
 
     socket.on("disconnect", () => {
       console.log(`User disconnected: ${socket.id}`);
+      const itemIds =
+        (socket.data.watchingItemIds as string[] | undefined) ?? [];
+      for (const itemId of itemIds) {
+        void emitItemWatching(itemId);
+      }
     });
   });
 
@@ -127,4 +143,36 @@ export function emitNotificationNew(
     auctionId: notification.auctionId,
     itemId: notification.itemId,
   });
+}
+
+export function emitItemViewCount(itemId: string, viewCount: number) {
+  getIO().to(`item:${itemId}`).emit("item:viewCount", {
+    itemId,
+    viewCount,
+  });
+}
+
+export async function getItemWatchingCount(itemId: string) {
+  if (!io) return 0;
+
+  const sockets = await io.in(`item:${itemId}`).fetchSockets();
+  const viewers = new Set<string>();
+
+  for (const socket of sockets) {
+    const userId = socket.data.user?.userId as string | undefined;
+    viewers.add(userId ? `user:${userId}` : `socket:${socket.id}`);
+  }
+
+  return viewers.size;
+}
+
+export async function emitItemWatching(itemId: string) {
+  const watching = await getItemWatchingCount(itemId);
+  getIO()
+    .to(`item:${itemId}`)
+    .to("auctions:public")
+    .emit("item:watching", {
+      itemId,
+      watching,
+    });
 }
