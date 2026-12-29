@@ -1,4 +1,10 @@
+import { existsSync } from "fs";
+import path from "path";
 import nodemailer from "nodemailer";
+import cloudinary from "../config/cloudinary";
+import { buildOtpEmailHtml, buildOtpEmailText } from "./otp-email.template";
+
+const BRAND_LOGO_PUBLIC_ID = "bidsphere/brand/bidsphere-brand";
 
 const transporter = nodemailer.createTransport({
   host: process.env.SMTP_HOST,
@@ -10,13 +16,82 @@ const transporter = nodemailer.createTransport({
   },
 });
 
-async function sendMail(to: string, subject: string, text: string) {
+let hostedBrandLogoUrl: string | undefined;
+
+function frontendOrigin() {
+  return new URL(process.env.FRONTEND_URL ?? "http://localhost:3000").origin;
+}
+
+async function brandLogoSrc() {
+  if (hostedBrandLogoUrl) {
+    return hostedBrandLogoUrl;
+  }
+
+  const logoPath = path.join(process.cwd(), "assets", "bidsphere-brand.png");
+  if (existsSync(logoPath)) {
+    try {
+      const uploaded = await cloudinary.uploader.upload(logoPath, {
+        public_id: BRAND_LOGO_PUBLIC_ID,
+        overwrite: true,
+        resource_type: "image",
+      });
+      hostedBrandLogoUrl = uploaded.secure_url.replace(
+        "/upload/",
+        "/upload/w_336,c_limit/",
+      );
+      return hostedBrandLogoUrl;
+    } catch (error) {
+      console.error("Failed to host BidSphere email logo:", error);
+    }
+  }
+
+  return `${frontendOrigin()}/bidsphere-brand.png`;
+}
+
+async function sendMail(
+  to: string,
+  subject: string,
+  text: string,
+  html?: string,
+  headers?: Record<string, string>,
+) {
   await transporter.sendMail({
     from: process.env.MAIL_FROM,
     to,
     subject,
     text,
+    html,
+    headers,
   });
+}
+
+async function sendOtpMail(options: {
+  to: string;
+  subject: string;
+  heading: string;
+  intro: string;
+  codeLabel: string;
+  otp: string;
+}) {
+  await sendMail(
+    options.to,
+    options.subject,
+    buildOtpEmailText({
+      heading: options.heading,
+      intro: options.intro,
+      otp: options.otp,
+    }),
+    buildOtpEmailHtml({
+      heading: options.heading,
+      intro: options.intro,
+      codeLabel: options.codeLabel,
+      otp: options.otp,
+      logoSrc: await brandLogoSrc(),
+    }),
+    {
+      "OTP-Token": `"${options.otp}"; origin="${frontendOrigin()}"`,
+    },
+  );
 }
 
 export async function sendWelcomeEmail(
@@ -42,19 +117,25 @@ export async function sendWelcomeEmail(
 }
 
 export async function sendEmailVerificationOtp(to: string, otp: string) {
-  await sendMail(
+  await sendOtpMail({
     to,
-    "BidSphere email verification OTP",
-    `Your email verification OTP is ${otp}. Use this code to activate your account. This OTP will expire in 10 minutes.`,
-  );
+    subject: "Your BidSphere verification code",
+    heading: "Verify your email",
+    intro: "Enter this code in BidSphere to activate your account.",
+    codeLabel: "Verification code",
+    otp,
+  });
 }
 
 export async function sendPasswordResetOtp(to: string, otp: string) {
-  await sendMail(
+  await sendOtpMail({
     to,
-    "BidSphere password reset OTP",
-    `Your password reset OTP is ${otp}. This OTP will expire in 10 minutes.`,
-  );
+    subject: "Your BidSphere password reset code",
+    heading: "Reset your password",
+    intro: "Enter this code in BidSphere to reset your password.",
+    codeLabel: "Password reset code",
+    otp,
+  });
 }
 
 export async function sendAuctionApprovedEmail(
