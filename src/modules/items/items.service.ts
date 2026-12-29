@@ -3,7 +3,12 @@ import {
   uploadToCloudinary,
 } from "../../config/cloudinary";
 import { prisma } from "../../config/db";
+import { redis } from "../../config/redis";
 import { syncAuctionStatuses } from "../auction/auction.jobs.service";
+import {
+  emitItemViewCount,
+  getItemWatchingCount,
+} from "../realtime/realtime.server";
 import { CreateItemsDto } from "./create-items.dto";
 import { ItemErrors } from "./items.errors";
 import { UpdateItemsDto } from "./update-items.dto";
@@ -184,7 +189,7 @@ export async function deletItem(itemId: string) {
 export async function getPublicItems() {
   await syncAuctionStatuses();
 
-  return prisma.item.findMany({
+  const items = await prisma.item.findMany({
     where: {
       auction: {
         status: "LIVE",
@@ -225,9 +230,19 @@ export async function getPublicItems() {
     },
     orderBy: { createdAt: "desc" },
   });
+
+  return Promise.all(
+    items.map(async (item) => ({
+      ...item,
+      watching: await getItemWatchingCount(item.id),
+    })),
+  );
 }
 
-export async function getPublicItemById(itemId: string) {
+export async function getPublicItemById(
+  itemId: string,
+  viewer: { userId?: string; ip?: string },
+) {
   await syncAuctionStatuses();
 
   const item = await prisma.item.findFirst({
@@ -249,6 +264,7 @@ export async function getPublicItemById(itemId: string) {
       shippingType: true,
       shippingCost: true,
       shippingEstimatedDays: true,
+      viewCount: true,
       category: {
         select: {
           id: true,
@@ -273,7 +289,6 @@ export async function getPublicItemById(itemId: string) {
       },
       payment: {
         select: {
-          id: true,
           status: true,
           paidAt: true,
           paymentDeadline: true,
@@ -281,14 +296,12 @@ export async function getPublicItemById(itemId: string) {
       },
       seller: {
         select: {
-          id: true,
           firstName: true,
           lastName: true,
         },
       },
       winner: {
         select: {
-          id: true,
           firstName: true,
           lastName: true,
         },
@@ -300,5 +313,23 @@ export async function getPublicItemById(itemId: string) {
     throw new Error("Item not found");
   }
 
-  return item;
+  const viewerKey = viewer.userId ?? viewer.ip ?? "anonymous";
+  const redisKey = `view:item:${itemId}:${viewerKey}`;
+  const alreadyViewed = await redis.get(redisKey);
+
+  if (alreadyViewed) {
+    return item;
+  }
+
+  const updated = await prisma.item.update({
+    where: { id: itemId },
+    data: { viewCount: { increment: 1 } },
+    select: { viewCount: true },
+  });
+
+  await redis.set(redisKey, "1", { EX: 60 * 60 });
+
+  emitItemViewCount(itemId, updated.viewCount);
+
+  return { ...item, viewCount: updated.viewCount };
 }

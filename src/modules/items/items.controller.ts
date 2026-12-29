@@ -1,4 +1,5 @@
 import { Request, Response } from "express";
+import jwt from "jsonwebtoken";
 import { CreateItemsDto } from "./create-items.dto";
 import {
   createItem,
@@ -99,14 +100,32 @@ export async function getPublicItemsController(req: Request, res: Response) {
 export async function getPublicItemByIdController(req: Request, res: Response) {
   try {
     const itemId = req.params.itemId;
-    const item = await getPublicItemById(itemId as string);
+
+    let userId: string | undefined;
+    const token = req.cookies?.accessToken;
+    const secret = process.env.JWT_SECRET;
+
+    if (token && secret) {
+      try {
+        const payload = jwt.verify(token, secret) as { userId: string };
+        userId = payload.userId;
+      } catch {
+        userId = undefined;
+      }
+    }
+
+    const item = await getPublicItemById(itemId as string, {
+      userId,
+      ip: req.ip,
+    });
     return res.status(200).json({
       message: "Item retrieved successfully",
       item,
     });
   } catch (error) {
     console.error("getPublicItemById failed:", error);
-    const message = error instanceof Error ? error.message : "Internal server error";
+    const message =
+      error instanceof Error ? error.message : "Internal server error";
     if (message === "Item not found") {
       return res.status(404).json({ message });
     }

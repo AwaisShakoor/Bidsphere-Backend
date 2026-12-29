@@ -145,7 +145,7 @@ export const auctionPaths = {
       summary:
         "Submit a draft, rejected, or no-sale auction for approval (seller)",
       description:
-        "For NO_SALE resubmit: previous bids stay in My Bids but are hidden from the item bid history, and item currentBid/winner are reset.",
+        "For NO_SALE resubmit: previous bids stay in My Bids but are hidden from the item bid history, and item currentBid, winner, and viewCount are reset.",
       parameters: [
         {
           in: "path",
